@@ -17,7 +17,8 @@ RUN npm run build
 FROM nginxinc/nginx-unprivileged:alpine-slim
 
 USER root
-RUN apk add --no-cache 'pcre2>=10.49-r0'
+# Apply Alpine security patches released after the base image was built.
+RUN apk upgrade --no-cache
 USER 101:101
 
 COPY --from=builder /app/dist /usr/share/nginx/html
