@@ -1,0 +1,42 @@
+version: 0.2
+
+env:
+  shell: bash
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 20
+
+  pre_build:
+    commands:
+      - REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+      - IMAGE_TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION:0:12}"
+      - IMAGE_TAG="${IMAGE_TAG:-build-$CODEBUILD_BUILD_NUMBER}"
+      - IMAGE_URI="$REGISTRY/frontend:$IMAGE_TAG"
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+      - cd app/frontend
+      - npm ci --ignore-scripts
+
+  build:
+    commands:
+      - npm test
+      - npm audit --audit-level=high
+      - docker build -t "$IMAGE_URI" .
+      - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock public.ecr.aws/aquasecurity/trivy:0.74.0 image --exit-code 0 --severity HIGH,CRITICAL "$IMAGE_URI"
+      - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock public.ecr.aws/aquasecurity/trivy:0.74.0 image --ignore-unfixed --exit-code 0 --severity HIGH,CRITICAL "$IMAGE_URI"
+
+  post_build:
+    commands:
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" != "1" ]; then
+          echo "Build failed, so nothing is pushed."
+          exit 1
+        fi
+      - docker push "$IMAGE_URI"
+      - cd "$CODEBUILD_SRC_DIR"
+      - printf '[{"name":"frontend","imageUri":"%s"}]' "$IMAGE_URI" > imagedefinitions.json
+
+artifacts:
+  files:
+    - imagedefinitions.json
