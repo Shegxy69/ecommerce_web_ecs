@@ -12,11 +12,12 @@
         }
       ],
       "essential": true,
-      "environment": [
-        {
-          "name": "APP_ENV",
-          "value": "production"
-        }
+            "environment": [
+        { "name": "APP_ENV", "value": "production" }
+      ],
+      "secrets": [
+        { "name": "DATABASE_URL",      "valueFrom": "<SECRET_ARN>:url::" },
+        { "name": "PRODUCT_ADMIN_KEY", "valueFrom": "<SECRET_ARN>:PRODUCT_ADMIN_KEY::" }
       ],
       "mountPoints": [],
       "volumesFrom": [],

@@ -9,6 +9,9 @@ COPY --chown=root:root --chmod=0444 requirements.lock ./
 RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r requirements.lock
 
 COPY --chown=root:root --chmod=0444 main.py ./
+COPY --chown=root:root --chmod=0444 catalog.py repository.py ./
+COPY --chown=root:root images ./images
+COPY --chown=root:root certs ./certs
 USER appuser
 
 EXPOSE 8000
