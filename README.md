@@ -2,11 +2,11 @@
 
 React storefront and six FastAPI services for an ECS Fargate ecommerce demo.
 
-The public product service contains 20 sample products with Nigerian naira (NGN) prices, descriptions, categories, stock, and original bundled SVG illustrations. The other five backend services still expose their existing demo endpoints.
+The public product service contains 20 sample products with Nigerian naira (NGN) prices, descriptions, categories, stock, and original bundled SVG illustrations. The storefront fetches `/products` from the same origin and supports search, category filters, price sorting, and a bag saved on the visitor's device. Checkout is not implemented. The other five backend services still expose their existing demo endpoints.
 
 ## Local development
 
-Use Python 3.12 (the same version as CodeBuild).
+Use Python 3.12 (the same version as CodeBuild) and Node.js 20.
 
 ```sh
 python3.12 -m venv .venv-app
@@ -15,7 +15,15 @@ cd app/product-service
 ../../.venv-app/bin/uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Browse the public catalog at `http://127.0.0.1:8000/products` and product details at `/products/1`.
+In another terminal:
+
+```sh
+cd app/frontend
+npm ci --ignore-scripts
+npm run dev
+```
+
+Open the URL printed by Vite. Its development proxy forwards `/products` and `/products/images/*` to port 8000. Set `PRODUCT_SERVICE_URL` before running Vite if the API runs elsewhere.
 
 Without `DATABASE_URL`, local mode uses SQLite at `~/.shopstack/products.db`; override its location with `SQLITE_PATH`. Sample rows are inserted only when their slugs do not already exist, preserving existing data and edits. Prices are stored as integer kobo.
 
@@ -44,6 +52,10 @@ All six Python services explicitly pin `opentelemetry-api==1.45.2` in both `requ
 ```sh
 # Run from each Python service directory with its dependencies installed:
 python -m pytest -q tests
+
+# Run from app/frontend:
+npm test
+npm run build
 ```
 
 The existing temporary `pip-audit` and Trivy bypass settings in `deploy/buildspecs/` were left unchanged for the separate pipeline correction. After correcting them, run the audit without the OpenTelemetry CVE exclusion. These source changes do not register ECS task revisions, update the live RDS database, or deploy images; use the existing CodePipeline workflow to build and deploy them.

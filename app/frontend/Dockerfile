@@ -7,6 +7,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
 COPY index.html ./
+COPY vite.config.js ./
 COPY src ./src
 
 RUN npm run build
