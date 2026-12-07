@@ -24,14 +24,11 @@ phases:
       - python -m pytest -q tests
       - python -m venv /tmp/audit
       - /tmp/audit/bin/pip install pip-audit
-              # TEMP: CVE-2026-126360 (opentelemetry-api 1.45.1, fixed in 1.45.2).
-              # Remove once all services are upgraded.
-      - /tmp/audit/bin/pip-audit -r requirements.lock --ignore-vuln CVE-2026-126360
+      - /tmp/audit/bin/pip-audit -r requirements.lock
       - bandit -r . -ll
       - docker build -t "$IMAGE_URI" .
       - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock public.ecr.aws/aquasecurity/trivy:0.74.0 image --exit-code 0 --severity HIGH,CRITICAL "$IMAGE_URI"
-           # TEMP BYPASS: Trivy reports only, does not fail the build. Revert to --exit-code 1 after fixing.
-      - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock public.ecr.aws/aquasecurity/trivy:0.74.0 image --ignore-unfixed --exit-code 0 --severity HIGH,CRITICAL "$IMAGE_URI"
+      - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock public.ecr.aws/aquasecurity/trivy:0.74.0 image --ignore-unfixed --exit-code 1 --severity HIGH,CRITICAL "$IMAGE_URI"
 
   post_build:
     commands:
