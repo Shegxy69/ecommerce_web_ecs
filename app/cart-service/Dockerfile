@@ -1,5 +1,8 @@
 FROM python:3.12-slim
 
+# Apply Debian security patches released after the base image was built.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 RUN groupadd -g 10001 appgroup && useradd -u 10001 -g appgroup -m appuser
