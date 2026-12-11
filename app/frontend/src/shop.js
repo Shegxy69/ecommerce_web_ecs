@@ -34,7 +34,7 @@ export function readCart(storage) {
 
 export function reconcileCart(cart, products) {
   return Object.fromEntries(products.filter((product) => Number.isInteger(cart[product.id]) && cart[product.id] > 0 && product.stock > 0)
-    .map((product) => [product.id, Math.min(cart[product.id], product.stock)]));
+    .map((product) => [product.id, Math.min(99, cart[product.id], product.stock)]));
 }
 
 export function cartTotal(items) {
