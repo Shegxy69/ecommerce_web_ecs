@@ -1,41 +1,56 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
-import os
-import time
+from uuid import uuid4
+import json
 
-app = FastAPI(title="User Service", version="1.0.0")
-START_TIME = time.time()
+from fastapi import Header, HTTPException
+from database import Database, DeliveryProfile, create_app, now, run, token_hash
 
-class Item(BaseModel):
-    name: str
-    value: float = 0
+SCHEMA = """CREATE TABLE IF NOT EXISTS customer_profiles (
+    id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, details TEXT NOT NULL, updated_at TEXT NOT NULL
+)"""
+database = Database((SCHEMA,))
+app = create_app("user-service", database)
 
-@app.get("/health")
-def health():
-    return {
-        "service": "user-service",
-        "status": "healthy",
-        "environment": os.getenv("APP_ENV", "local"),
-        "uptime_seconds": round(time.time() - START_TIME, 2),
-    }
-
-@app.get("/ready")
-def ready():
-    return {"ready": True, "service": "user-service"}
 
 @app.get("/users")
-def list_items():
-    return {
-        "service": "user-service",
-        "items": [
-            {"id": 1, "name": "demo-item", "status": "active"}
-        ]
-    }
+def capabilities():
+    return {"service": "user-service", "features": ["private_delivery_profiles", "guest_checkout"]}
 
-@app.post("/users")
-def create_item(item: Item):
-    return {
-        "service": "user-service",
-        "created": True,
-        "item": item.model_dump()
-    }
+
+@app.get("/users/me")
+def get_profile(authorization: str | None = Header(default=None)):
+    owner = token_hash(authorization)
+    def action():
+        database.initialize()
+        with database.connection() as (connection, postgres):
+            cursor = connection.cursor()
+            database.execute(cursor, "SELECT id, details FROM customer_profiles WHERE token_hash = ?", (owner,), postgres)
+            row = cursor.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="No saved delivery details")
+            return {"service": "user-service", "id": row[0], "customer": json.loads(row[1])}
+    return run(action)
+
+
+@app.put("/users/me")
+def save_profile(profile: DeliveryProfile, authorization: str | None = Header(default=None)):
+    owner = token_hash(authorization)
+    def action():
+        database.initialize()
+        with database.connection(write=True) as (connection, postgres):
+            cursor = connection.cursor()
+            database.execute(cursor, """INSERT INTO customer_profiles (id, token_hash, details, updated_at)
+                VALUES (?, ?, ?, ?) ON CONFLICT (token_hash) DO UPDATE SET details = excluded.details, updated_at = excluded.updated_at
+                RETURNING id""", (str(uuid4()), owner, json.dumps(profile.model_dump()), now()), postgres)
+            return {"service": "user-service", "id": cursor.fetchone()[0], "customer": profile.model_dump()}
+    return run(action)
+
+
+@app.delete("/users/me")
+def delete_profile(authorization: str | None = Header(default=None)):
+    owner = token_hash(authorization)
+    def action():
+        database.initialize()
+        with database.connection(write=True) as (connection, postgres):
+            database.execute(connection.cursor(), "DELETE FROM customer_profiles WHERE token_hash = ?", (owner,), postgres)
+        return {"service": "user-service", "deleted": True}
+    return run(action)
