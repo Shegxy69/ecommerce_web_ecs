@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fetchProducts, filterProducts, formatPrice, readCart, reconcileCart } from "./shop.js";
 import Bag from "./Bag.jsx";
+import { fetchSavedBag, getGuestToken, saveBag } from "./sessions.js";
 import "./style.css";
 
-function App() {
+export function App() {
   const [products, setProducts] = useState([]);
   const [status, setStatus] = useState("loading");
   const [attempt, setAttempt] = useState(0);
@@ -15,6 +16,52 @@ function App() {
   const [notice, setNotice] = useState("");
   const dialog = useRef(null);
   const appliedOrders = useRef(new Set());
+  const [guestToken] = useState(() => getGuestToken());
+  const [cartLoaded, setCartLoaded] = useState(false);
+  const [cartStatus, setCartStatus] = useState("loading");
+  const cartRevision = useRef(null);
+  const cartQueue = useRef(Promise.resolve());
+  const cartEpoch = useRef(0);
+  const cartTouched = useRef(false);
+
+  useEffect(() => {
+    if (!guestToken) { setCartLoaded(true); setCartStatus("local"); return; }
+    let active = true;
+    fetchSavedBag(guestToken).then((saved) => {
+      if (!active) return;
+      cartRevision.current = saved.revision;
+      setCart((current) => cartTouched.current || saved.revision === null ? current : saved.quantities);
+      setCartStatus("saved"); setCartLoaded(true);
+    }).catch(() => { if (active) { setCartStatus("local"); setCartLoaded(true); } });
+    return () => { active = false; };
+  }, [guestToken]);
+
+  useEffect(() => {
+    if (!cartLoaded || !guestToken || status !== "ready") return;
+    let active = true;
+    const epoch = cartEpoch.current;
+    const timer = setTimeout(() => {
+      cartQueue.current = cartQueue.current.then(async () => {
+        if (epoch !== cartEpoch.current) return;
+        if (active) setCartStatus("saving");
+        try {
+          const saved = await saveBag(guestToken, cart, cartRevision.current);
+          cartRevision.current = saved.revision;
+          if (active) setCartStatus("saved");
+        } catch (failure) {
+          if (failure.status === 409) {
+            try {
+              const latest = await fetchSavedBag(guestToken);
+              cartRevision.current = latest.revision;
+              if (active && epoch === cartEpoch.current) { setCart(reconcileCart(latest.quantities, products)); setCartStatus("updated"); }
+            } catch { if (active) setCartStatus("local"); }
+          } else if (active) setCartStatus("local");
+        }
+      });
+    }, 350);
+    return () => { active = false; clearTimeout(timer); };
+  }, [cart, cartLoaded, guestToken, products, status]);
+
 
   useEffect(() => {
     const controller = new AbortController();
@@ -39,6 +86,7 @@ function App() {
   const count = cartItems.reduce((total, product) => total + product.quantity, 0);
 
   function changeQuantity(product, change) {
+    cartTouched.current = true;
     setCart((current) => {
       const next = { ...current, [product.id]: Math.max(0, Math.min(99, product.stock, (current[product.id] || 0) + change)) };
       return reconcileCart(next, products);
@@ -77,9 +125,11 @@ function App() {
       </main>
       <footer className="page"><span className="brand">ShopStack.</span><span>A curated sample store · Prices in NGN</span></footer>
       <p className="sr-only" role="status" aria-live="polite">{notice}</p>
-      <Bag dialog={dialog} items={cartItems} count={count} onQuantity={changeQuantity} onPlaced={(order) => {
+      <Bag dialog={dialog} items={cartItems} count={count} guestToken={guestToken} cartStatus={cartStatus} onQuantity={changeQuantity} onPlaced={(order) => {
         if (appliedOrders.current.has(order.id)) return;
         appliedOrders.current.add(order.id);
+        cartTouched.current = true;
+        cartEpoch.current += 1;
         setCart((current) => {
           const next = { ...current };
           for (const item of order.items) {
@@ -95,4 +145,4 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+if (typeof document !== "undefined") createRoot(document.getElementById("root")).render(<App />);
