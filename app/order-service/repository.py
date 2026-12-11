@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS checkout_orders (
     details TEXT NOT NULL
 )
 """
+EVENTS_SCHEMA = """CREATE TABLE IF NOT EXISTS order_events (
+    id TEXT PRIMARY KEY, order_id TEXT NOT NULL, event_type TEXT NOT NULL,
+    message TEXT NOT NULL, created_at TEXT NOT NULL
+)"""
+CART_SCHEMA = """CREATE TABLE IF NOT EXISTS guest_carts (
+    token_hash TEXT PRIMARY KEY, items TEXT NOT NULL, updated_at TEXT NOT NULL
+)"""
 
 
 class CheckoutConflict(Exception):
@@ -81,6 +88,8 @@ class OrderRepository:
                 if postgres:
                     cursor.execute("SELECT pg_advisory_xact_lock(841105301)")
                 cursor.execute(SCHEMA)
+                cursor.execute(EVENTS_SCHEMA)
+                cursor.execute(CART_SCHEMA)
             self.initialized = True
 
     def check(self):
@@ -155,6 +164,26 @@ class OrderRepository:
                      "created_at": datetime.now(timezone.utc).isoformat()}
             self.execute(cursor, "INSERT INTO checkout_orders (id, idempotency_key, request_hash, token_hash, details) VALUES (?, ?, ?, ?, ?)",
                          (order_id, idempotency_key, fingerprint, token_hash, json.dumps(order)), postgres)
+            for event_type, message in (("order_confirmed", "Your order is confirmed."),
+                                        ("payment_due", "Payment is due when your order arrives.")):
+                self.execute(cursor, "INSERT INTO order_events (id, order_id, event_type, message, created_at) VALUES (?, ?, ?, ?, ?)",
+                             (str(uuid4()), order_id, event_type, message, order["created_at"]), postgres)
+            if request.get("cart_token"):
+                cart_hash = hashlib.sha256(request["cart_token"].encode()).hexdigest()
+                cart_query = "SELECT items FROM guest_carts WHERE token_hash = ?"
+                if postgres:
+                    cart_query += " FOR UPDATE"
+                self.execute(cursor, cart_query, (cart_hash,), postgres)
+                cart = cursor.fetchone()
+                if cart:
+                    purchased = {item["product_id"]: item["quantity"] for item in quote["items"]}
+                    remaining = [{"product_id": item["product_id"], "quantity": item["quantity"] - purchased.get(item["product_id"], 0)}
+                                 for item in json.loads(cart[0]) if item["quantity"] > purchased.get(item["product_id"], 0)]
+                    self.execute(cursor, "UPDATE guest_carts SET items = ?, updated_at = ? WHERE token_hash = ?",
+                                 (json.dumps(remaining), order["created_at"], cart_hash), postgres)
+                else:
+                    self.execute(cursor, "INSERT INTO guest_carts (token_hash, items, updated_at) VALUES (?, ?, ?) ON CONFLICT (token_hash) DO NOTHING",
+                                 (cart_hash, "[]", order["created_at"]), postgres)
             return order, True
 
     def get_order(self, order_id, token):

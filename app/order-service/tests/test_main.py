@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 from concurrent.futures import ThreadPoolExecutor
 import sqlite3
+import hashlib
+import json
 from uuid import uuid4
 
 import pytest
@@ -170,3 +172,18 @@ def test_production_requires_database_but_health_stays_available(monkeypatch):
         assert running.get("/health").status_code == 200
         assert running.get("/ready").status_code == 503
         assert running.post("/orders/quote", json={"items": payload()["items"]}).status_code == 503
+
+
+def test_checkout_updates_saved_bag_and_saves_timeline_atomically(catalog):
+    main.repository.initialize()
+    cart_token = "c" * 64
+    owner = hashlib.sha256(cart_token.encode()).hexdigest()
+    with sqlite3.connect(catalog) as connection:
+        connection.execute("INSERT INTO guest_carts VALUES (?, ?, ?)", (owner, json.dumps([
+            {"product_id": 1, "quantity": 3}, {"product_id": 2, "quantity": 1}]), "now"))
+    response = place({**payload(), "cart_token": cart_token})
+    assert response.status_code == 201
+    with sqlite3.connect(catalog) as connection:
+        assert json.loads(connection.execute("SELECT items FROM guest_carts").fetchone()[0]) == [
+            {"product_id": 1, "quantity": 1}, {"product_id": 2, "quantity": 1}]
+        assert {row[0] for row in connection.execute("SELECT event_type FROM order_events")} == {"order_confirmed", "payment_due"}

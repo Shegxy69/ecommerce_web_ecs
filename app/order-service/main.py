@@ -67,6 +67,7 @@ class CheckoutRequest(QuoteRequest):
     payment_method: Literal["pay_on_delivery"] = "pay_on_delivery"
     expected_total_kobo: int = Field(strict=True, gt=0)
     access_token: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+    cart_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
 
 
 def database_action(action, *args):
