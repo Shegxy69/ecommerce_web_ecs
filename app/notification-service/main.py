@@ -1,41 +1,24 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
-import os
-import time
+from uuid import UUID
 
-app = FastAPI(title="Notification Service", version="1.0.0")
-START_TIME = time.time()
+from fastapi import Header
+from database import Database, EVENTS_SCHEMA, create_app, run, token_hash
 
-class Item(BaseModel):
-    name: str
-    value: float = 0
+database = Database((EVENTS_SCHEMA,), ("SELECT id FROM checkout_orders LIMIT 1",))
+app = create_app("notification-service", database)
 
-@app.get("/health")
-def health():
-    return {
-        "service": "notification-service",
-        "status": "healthy",
-        "environment": os.getenv("APP_ENV", "local"),
-        "uptime_seconds": round(time.time() - START_TIME, 2),
-    }
-
-@app.get("/ready")
-def ready():
-    return {"ready": True, "service": "notification-service"}
 
 @app.get("/notifications")
-def list_items():
-    return {
-        "service": "notification-service",
-        "items": [
-            {"id": 1, "name": "demo-item", "status": "active"}
-        ]
-    }
-
-@app.post("/notifications")
-def create_item(item: Item):
-    return {
-        "service": "notification-service",
-        "created": True,
-        "item": item.model_dump()
-    }
+def order_notifications(order_id: UUID | None = None, authorization: str | None = Header(default=None)):
+    if order_id is None:
+        return {"service": "notification-service", "channels": ["in_app"], "email_enabled": False, "items": []}
+    owner = token_hash(authorization)
+    def action():
+        database.initialize()
+        with database.connection() as (connection, postgres):
+            cursor = connection.cursor()
+            database.owned_order(cursor, order_id, owner, postgres)
+            database.execute(cursor, "SELECT id, event_type, message, created_at FROM order_events WHERE order_id = ? ORDER BY created_at, CASE event_type WHEN 'order_confirmed' THEN 0 WHEN 'payment_due' THEN 1 ELSE 2 END, id",
+                             (str(order_id),), postgres)
+            return {"service": "notification-service", "order_id": str(order_id), "items": [
+                {"id": row[0], "type": row[1], "message": row[2], "created_at": row[3]} for row in cursor.fetchall()]}
+    return run(action)
