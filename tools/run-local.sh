@@ -27,8 +27,10 @@ if len(set(ports)) != 7:
     raise SystemExit("Choose seven distinct local ports.")
 for port in ports:
     with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", port))
+            listener.listen(1)
         except OSError:
             raise SystemExit(f"Port {port} is busy. Set SHOPSTACK_API_BASE and SHOPSTACK_FRONTEND_PORT to free ports.") from None
 PY
