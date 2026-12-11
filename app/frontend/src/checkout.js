@@ -5,7 +5,7 @@ export class CheckoutError extends Error {
   constructor(message, status = 0) { super(message); this.status = status; }
 }
 
-async function request(url, options, fetcher) {
+export async function apiRequest(url, options, fetcher = fetch) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
@@ -30,7 +30,7 @@ export function validQuote(quote) {
 }
 
 export async function fetchQuote(items, fetcher = fetch) {
-  const quote = await request("/orders/quote", {
+  const quote = await apiRequest("/orders/quote", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ items: items.map((item) => ({ product_id: item.id, quantity: item.quantity })) }),
   }, fetcher);
@@ -82,18 +82,18 @@ export function saveReceipt(order, attempt, storage = globalThis.sessionStorage)
 }
 
 export async function submitOrder(attempt, fetcher = fetch) {
-  const data = await request("/orders/checkout", { method: "POST",
+  const data = await apiRequest("/orders/checkout", { method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.key }, body: JSON.stringify(attempt.payload),
   }, fetcher);
   const order = data.order;
-  if (!validQuote(order) || !UUID.test(order.id) || order.payment_status !== "due_on_delivery" || order.status !== "confirmed") {
+  if (!validQuote(order) || !UUID.test(order.id) || !["due_on_delivery", "paid"].includes(order.payment_status) || order.status !== "confirmed") {
     throw new CheckoutError("We couldn’t confirm the result. Retry this order to check its status safely.");
   }
   return order;
 }
 
 export async function fetchReceipt(receipt, fetcher = fetch) {
-  const data = await request(`/orders/${receipt.id}`, { headers: { Authorization: `Bearer ${receipt.token}` } }, fetcher);
+  const data = await apiRequest(`/orders/${receipt.id}`, { headers: { Authorization: `Bearer ${receipt.token}` } }, fetcher);
   if (!validQuote(data.order)) throw new CheckoutError("We couldn’t retrieve your order. Please try again.");
   return data.order;
 }
