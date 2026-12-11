@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from repository import DuplicateProductError, ProductRepository
 
@@ -56,6 +56,21 @@ class ProductCreate(BaseModel):
         return value
 
 
+class ProductUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, min_length=1, max_length=1000)
+    category: str | None = Field(default=None, min_length=1, max_length=60)
+    price: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    stock: int | None = Field(default=None, strict=True, ge=0, le=1000000)
+
+    @model_validator(mode="after")
+    def has_updates(self):
+        if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Provide at least one non-null product update")
+        return self
+
+
 def admin_access(x_api_key: str | None = Header(default=None)):
     key = os.getenv("PRODUCT_ADMIN_KEY")
     if not key:
@@ -98,6 +113,22 @@ def get_product(product_id: int):
     if item is None:
         raise HTTPException(status_code=404, detail="Product not found")
     return item
+
+
+@app.get("/products/categories")
+def categories():
+    items = database_action(repository.list_products)
+    names = sorted({item["category"] for item in items})
+    return {"service": "product-service", "items": [
+        {"name": name, "count": sum(item["category"] == name for item in items)} for name in names]}
+
+
+@app.patch("/products/{product_id:int}", dependencies=[Depends(admin_access)])
+def update_product(product_id: int, changes: ProductUpdate):
+    item = database_action(repository.update_product, product_id, changes.model_dump(exclude_unset=True))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return {"service": "product-service", "item": item}
 
 
 @app.post("/products", status_code=201, dependencies=[Depends(admin_access)])
