@@ -38,7 +38,17 @@
         "retries": 3,
         "startPeriod": 15
       },
-      "systemControls": []
+      "systemControls": [],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "<SECRET_ARN>:url::"
+        },
+        {
+          "name": "PAYMENT_ADMIN_KEY",
+          "valueFrom": "<SECRET_ARN>:PRODUCT_ADMIN_KEY::"
+        }
+      ]
     }
   ],
   "family": "payment-service",
