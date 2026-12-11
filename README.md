@@ -1,61 +1,122 @@
 # ShopStack on ECS
 
-React storefront and six FastAPI services for an ECS Fargate ecommerce demo.
+A React storefront and six FastAPI services for guest shopping on ECS Fargate, using Nigerian naira (NGN) and pay on delivery.
 
-The public product service contains 20 sample products with Nigerian naira (NGN) prices, descriptions, categories, stock, and original bundled SVG illustrations. The storefront fetches `/products` from the same origin and supports search, category filters, price sorting, and a bag saved on the visitor's device. Checkout is not implemented. The other five backend services still expose their existing demo endpoints.
+## What works
+
+| Service | Behaviour |
+| --- | --- |
+| Frontend | Search, categories with counts, stock badges, product details, saved-bag status, delivery checkout, remembered delivery details, private receipts, and order updates. |
+| Products | Twenty seeded products with bundled illustrations; public catalog/details/categories; API-key-protected product creation, price edits, and stock updates. |
+| Cart | Private persistent guest bags; product IDs and quantities only; current database prices; revision checks prevent stale saves. |
+| Users | Private delivery profiles that customers can remember, update, or forget without creating an account. |
+| Orders | Server quotes, delivery details, atomic order/stock/bag updates, duplicate-request protection, private receipts, and order timeline events. |
+| Payments | Pay-on-delivery status and an admin-only record of cash collected. Repeated collection requests do not create duplicate records. |
+| Notifications | Private in-app timelines for order confirmation, payment due, and payment collected. |
+
+No online payment provider is required. Payment collection and delivery are manual; the app records their payment status. It does not send email or SMS.
 
 ## Local development
 
-Use Python 3.12 (the same version as CodeBuild) and Node.js 20.
+Use Python 3.12 and Node.js 20, matching CodeBuild. Every backend uses the same fully hashed dependency set.
 
 ```sh
 python3.12 -m venv .venv-app
 .venv-app/bin/python -m pip install --only-binary :all: --require-hashes -r app/product-service/requirements.lock
-cd app/product-service
-../../.venv-app/bin/uvicorn main:app --host 127.0.0.1 --port 8000
-```
-
-In another terminal:
-
-```sh
 cd app/frontend
 npm ci --ignore-scripts
-npm run dev
+cd ../..
+bash tools/run-local.sh
 ```
 
-Open the URL printed by Vite. Its development proxy forwards `/products` and `/products/images/*` to port 8000. Set `PRODUCT_SERVICE_URL` before running Vite if the API runs elsewhere.
+Open the URL printed by Vite. The launcher starts all seven services, uses local SQLite at `.local-data/shopstack.db`, and stops its services when interrupted. That data directory is ignored by Git. It refuses to start with `DATABASE_URL` set, so the local preview cannot accidentally write to RDS.
 
-Without `DATABASE_URL`, local mode uses SQLite at `~/.shopstack/products.db`; override its location with `SQLITE_PATH`. Sample rows are inserted only when their slugs do not already exist, preserving existing data and edits. Prices are stored as integer kobo.
+To use different ports or an existing Python environment:
+
+```sh
+SHOPSTACK_PYTHON=/path/to/python SHOPSTACK_API_BASE=8100 SHOPSTACK_FRONTEND_PORT=5174 bash tools/run-local.sh
+```
+
+When starting APIs individually, they use `~/.shopstack/products.db` locally unless `SQLITE_PATH` is set. All APIs must use the same absolute SQLite path. Start product-service first to seed the catalog.
+
+| Local API | Default port | Vite override |
+| --- | --- | --- |
+| Products | 8000 | `PRODUCT_SERVICE_URL` |
+| Orders | 8001 | `ORDER_SERVICE_URL` |
+| Cart | 8002 | `CART_SERVICE_URL` |
+| Users | 8003 | `USER_SERVICE_URL` |
+| Payments | 8004 | `PAYMENT_SERVICE_URL` |
+| Notifications | 8005 | `NOTIFICATION_SERVICE_URL` |
+
+## Guest shopping flow
+
+1. Add products to **Your bag**. A private browser session saves the bag through cart-service, with a local copy if syncing is unavailable.
+2. Select **Continue to checkout**. Order-service retrieves authoritative prices and availability and includes the configured delivery fee.
+3. Enter a Nigerian delivery address. Optionally select **Remember my delivery details**; user-service saves them privately for this browser. **Forget saved details** removes that profile.
+4. Select **Place order · Pay on delivery**. One database transaction checks stock, saves the order, decreases stock, removes purchased bag quantities and creates timeline events.
+5. Keep the order reference. The confirmation shows the amount due; **View your last order** retrieves the private receipt and payment/timeline updates in the same browser tab.
+
+The browser stores unfinished submissions in session storage before sending them. **Retry order** reuses the same UUID `Idempotency-Key`, token and payload after a lost response, including after a refresh. It returns the saved order without reducing stock again. Prices or delivery changes return 409 and require reviewing the updated total before another attempt.
+
+Guest/profile tokens are random 256-bit credentials. Database tables store their SHA-256 hashes. Private receipt tokens travel in the Authorization header, never in URLs. Responses containing customer, bag, payment or timeline data use `Cache-Control: no-store`. The frontend never receives an administration key.
+
+## API operations
+
+| Endpoint | Purpose and access |
+| --- | --- |
+| `GET /products`, `/products/{id}`, `/products/categories` | Public catalog, details and category counts. Images are under `/products/images/*`. |
+| `POST /products`, `PATCH /products/{id}` | Product administration; `X-API-Key` must match `PRODUCT_ADMIN_KEY`. PATCH supports name, description, category, price and stock. |
+| `GET/PUT/DELETE /cart` | Read, replace or clear a guest bag using its Bearer token. PUT takes `items` and the last returned `revision`. |
+| `GET/PUT/DELETE /users/me` | Read, save or forget delivery details using the guest Bearer token. |
+| `POST /orders/quote` | Current prices, stock and delivery totals for product IDs and quantities. |
+| `POST /orders/checkout` | Items, customer delivery details, `expected_total_kobo`, `payment_method=pay_on_delivery`, private `access_token`, and optional `cart_token`; requires a UUID `Idempotency-Key` header. |
+| `GET /orders/{id}` | Private order receipt using its access token as a Bearer token. |
+| `GET /payments/{order_id}` | Payment due/collected status using the order receipt Bearer token. |
+| `POST /payments/{order_id}/collect` | Administrative recording of cash already received. `amount_kobo` must equal the order total; `X-API-Key` must match `PAYMENT_ADMIN_KEY`. |
+| `GET /notifications?order_id={id}` | In-app order timeline using the order receipt Bearer token. |
+
+The public `/users`, `/orders`, `/payments` and `/notifications` roots return capabilities, never customer/order lists. `/cart` without a token returns public session information and no saved contents.
+
+Prices and totals are integer kobo in storage and checkout APIs. The public product catalog also exposes formatted-unit numeric `price` values for the storefront. Delivery is free by default; set `DELIVERY_FEE_KOBO` on order-service for a flat charge (for example, `250000` means ₦2,500).
 
 ## RDS and ECS configuration
 
-Production requires a PostgreSQL `DATABASE_URL`. It never falls back to local SQLite. The product task definition includes a Secrets Manager placeholder:
+All six backends require a PostgreSQL `DATABASE_URL` in production and never fall back to local SQLite. Inject the existing `ecommerce/db` secret's `url` JSON key:
 
 ```json
 {"name": "DATABASE_URL", "valueFrom": "<SECRET_ARN>:url::"}
 ```
 
-Replace `<SECRET_ARN>` with the ARN of the existing `ecommerce/db` secret. Its `url` JSON key should contain `postgresql://<USER>:<URL_ENCODED_PASSWORD>@<RDS_ENDPOINT>:5432/ecommerce?sslmode=verify-full`. Keep the actual URL in Secrets Manager. The existing execution-role policy permits `ecommerce/*` secrets; check that it matches the selected secret. Use Fargate platform 1.4.0 or newer for JSON-key secret injection.
+Keep the real URL in Secrets Manager, for example `postgresql://<USER>:<URL_ENCODED_PASSWORD>@<RDS_ENDPOINT>:5432/ecommerce?sslmode=verify-full`. Replace the ARN placeholder in the deployed revisions. The saved execution-role policy permits `ecommerce/*` secrets; verify that it matches the chosen secret. Fargate platform 1.4.0 or newer supports JSON-key injection.
 
-The RDS security group must allow PostgreSQL port 5432 from the ECS security group. The product service creates its `products` table and seeds missing products on startup, so its database user needs permission to create that table and read/write it. Existing tables are not altered. `/health` checks the process; `/ready` checks the database. A startup database failure leaves the process alive and subsequent requests retry the connection.
+Product administration also requires `PRODUCT_ADMIN_KEY`. Payment administration requires `PAYMENT_ADMIN_KEY`; the supplied payment task template maps it to the existing secret's `PRODUCT_ADMIN_KEY` JSON field for this demo. A separate payment-administration credential can be injected instead. Administration stays disabled if the relevant key is absent.
 
-Connections verify the server hostname and certificate using AWS's bundled [us-east-1 RDS public CA certificates](https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem). For another region or a local PostgreSQL test server, set `DATABASE_SSL_ROOT_CERT` to the appropriate trusted PEM bundle. TLS cannot be disabled.
+**Updating these repository JSON templates does not change running ECS tasks.** Before deploying these images, register/use revisions that inject DATABASE_URL for cart, user, order, payment and notification services, and PAYMENT_ADMIN_KEY for the payment service. Keep the product service's existing secret mappings. The current pipeline deploys an image using the service's task configuration; it does not apply these JSON templates automatically.
 
-The ALB must send both `/products` and `/products/*` to `product-service-tg` on port 8000; the default rule sends frontend assets and `/` to `frontend-tg` on port 8080. This serves images and API data through the visitor's existing origin, without exposing an internal service hostname or requiring CORS. Configure the product target group's health-check path as `/ready` to check database readiness.
+The backends deliberately share the existing catalog database for this demo, allowing order creation, stock changes and bag clearing to commit together. They create `products`, `guest_carts`, `customer_profiles`, `checkout_orders`, `cash_payments` and `order_events` as needed; no existing tables are deleted. The database role needs the corresponding creation/read/write rights. Use separate database roles and a migration process when hardening the deployment.
 
-Visitors can browse without authentication. `POST /products` requires an `X-API-Key` matching `PRODUCT_ADMIN_KEY`; writes stay disabled when that environment variable is absent. If product administration is needed, inject a separate key through Secrets Manager. Never put the administration key in frontend code.
+Each service image includes AWS's public [us-east-1 RDS CA bundle](https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem). Connections verify the server hostname and certificate; TLS cannot be disabled. Set `DATABASE_SSL_ROOT_CERT` to an appropriate trusted PEM file for another region or test database.
 
-## Dependency locks and validation
+The RDS security group must allow port 5432 from the ECS security group. Route both each root and its subpaths (`/products`, `/products/*`, `/orders`, `/orders/*`, and equivalent rules for cart/users/payments/notifications) to the matching service on port 8000. Keep `/` and frontend assets routed to frontend on port 8080. The browser uses these same-origin paths, so no internal hostname or CORS configuration is exposed to visitors.
 
-All six Python services explicitly pin `opentelemetry-api==1.45.2` in both `requirements.txt` and `requirements.lock`, using the wheel and source SHA-256 hashes published on [PyPI](https://pypi.org/project/opentelemetry-api/1.45.2/). The product lock also includes the PostgreSQL driver and its complete hashed dependency tree. Hash verification remains enabled in CodeBuild and Docker.
+Keep `/health` for process liveness. `/ready` checks the database and required tables; a database outage returns 503 while the process remains alive and can recover. Use HTTPS for customer delivery details. Configure fulfilment, cancellation/refund workflows and external notifications separately if needed.
+
+## Validation
 
 ```sh
-# Run from each Python service directory with its dependencies installed:
+# Run from each backend directory, using the environment above:
 python -m pytest -q tests
 
 # Run from app/frontend:
 npm test
 npm run build
+
+# Run the complete isolated shopping flow from the repository root:
+.venv-app/bin/python tools/check_shopping_flow.py
 ```
 
-The existing temporary `pip-audit` and Trivy bypass settings in `deploy/buildspecs/` were left unchanged for the separate pipeline correction. After correcting them, run the audit without the OpenTelemetry CVE exclusion. These source changes do not register ECS task revisions, update the live RDS database, or deploy images; use the existing CodePipeline workflow to build and deploy them.
+The cross-service check seeds a real local catalog, saves a profile and bag, checks out, verifies stock/bag changes and ownership, retries the order, records cash collection once, and retrieves the resulting timeline. It does not access AWS or process a real payment. PostgreSQL connection and row-lock behaviour also have focused unit tests; running against live RDS remains a deployment check.
+
+The standalone `database.py` helpers in cart/user/payment/notification services are identical so each existing Docker build context stays self-contained; the integration check verifies they have not drifted.
+
+All six locks include `opentelemetry-api==1.45.2` and verified PyPI hashes. CodeBuild keeps hash verification, pip-audit without the old exclusion, Bandit and blocking scans for fixable HIGH/CRITICAL image vulnerabilities. Source changes do not register ECS revisions or deploy images; use the existing CodePipeline workflow after updating the task configuration.

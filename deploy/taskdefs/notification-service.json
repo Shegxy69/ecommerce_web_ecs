@@ -40,7 +40,13 @@
         "retries": 3,
         "startPeriod": 15
       },
-      "systemControls": []
+      "systemControls": [],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "<SECRET_ARN>:url::"
+        }
+      ]
     }
   ],
   "family": "notification-service",

@@ -110,3 +110,24 @@ def test_startup_database_failure_does_not_prevent_health(monkeypatch):
     with TestClient(app) as running_client:
         assert running_client.get("/health").status_code == 200
         assert running_client.get("/ready").status_code == 503
+
+
+def test_admin_can_change_prices_and_restock(monkeypatch):
+    product = client.get("/products").json()["items"][0]
+    assert client.patch(f'/products/{product["id"]}', json={"stock": 0}).status_code == 503
+    monkeypatch.setenv("PRODUCT_ADMIN_KEY", "test-admin-key")
+    headers = {"X-API-Key": "test-admin-key"}
+    response = client.patch(f'/products/{product["id"]}', json={"stock": 0, "price": "90000.99"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["item"]["price"] == 90000.99
+    assert response.json()["item"]["status"] == "out_of_stock"
+    assert client.patch(f'/products/{product["id"]}', json={"stock": 8}, headers=headers).json()["item"]["status"] == "active"
+    assert client.patch(f'/products/{product["id"]}', json={"stock": -1}, headers=headers).status_code == 422
+    assert client.patch(f'/products/{product["id"]}', json={}, headers=headers).status_code == 422
+    assert client.patch(f'/products/{product["id"]}', json={"stock": None}, headers=headers).status_code == 422
+
+
+def test_categories_include_product_counts():
+    response = client.get("/products/categories")
+    assert response.status_code == 200
+    assert sum(category["count"] for category in response.json()["items"]) == 20

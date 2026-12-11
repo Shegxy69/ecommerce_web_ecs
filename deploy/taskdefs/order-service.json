@@ -18,6 +18,12 @@
           "value": "production"
         }
       ],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "<SECRET_ARN>:url::"
+        }
+      ],
       "mountPoints": [],
       "volumesFrom": [],
       "logConfiguration": {

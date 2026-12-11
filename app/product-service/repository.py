@@ -130,3 +130,14 @@ class ProductRepository:
             if result is None:
                 raise DuplicateProductError("A product with this slug already exists")
             return result
+
+    def update_product(self, product_id, changes):
+        self.initialize()
+        with self.connection() as (connection, postgres):
+            cursor = connection.cursor()
+            price = int(changes["price"] * 100) if "price" in changes else None
+            self.execute(cursor, """UPDATE products SET name = COALESCE(?, name), description = COALESCE(?, description),
+                category = COALESCE(?, category), price_kobo = COALESCE(?, price_kobo), stock = COALESCE(?, stock)
+                WHERE id = ? RETURNING *""", (changes.get("name"), changes.get("description"), changes.get("category"),
+                price, changes.get("stock"), product_id), postgres)
+            return self.product(cursor, cursor.fetchone())

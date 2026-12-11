@@ -3,7 +3,7 @@ export function formatPrice(price, currency = "NGN") {
 }
 
 export async function fetchProducts(signal, fetcher = fetch) {
-  const response = await fetcher("/products", { signal, headers: { Accept: "application/json" } });
+  const response = await fetcher("/products", { signal, cache: "no-store", headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error("Products unavailable");
   const data = await response.json();
   if (!Array.isArray(data.items) || data.items.some((item) =>
@@ -34,7 +34,7 @@ export function readCart(storage) {
 
 export function reconcileCart(cart, products) {
   return Object.fromEntries(products.filter((product) => Number.isInteger(cart[product.id]) && cart[product.id] > 0 && product.stock > 0)
-    .map((product) => [product.id, Math.min(cart[product.id], product.stock)]));
+    .map((product) => [product.id, Math.min(99, cart[product.id], product.stock)]));
 }
 
 export function cartTotal(items) {

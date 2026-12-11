@@ -11,6 +11,8 @@ COPY --chown=root:root --chmod=0444 requirements.lock ./
 RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r requirements.lock
 
 COPY --chown=root:root --chmod=0444 main.py ./
+COPY --chown=root:root --chmod=0444 repository.py ./
+COPY --chown=root:root certs ./certs
 USER appuser
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

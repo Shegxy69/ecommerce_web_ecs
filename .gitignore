@@ -9,6 +9,7 @@
 # Python environments, caches, and build output
 .venv/
 .venv-app/
+.local-data/
 venv/
 __pycache__/
 *.py[cod]
