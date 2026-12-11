@@ -30,7 +30,7 @@ function storage() {
 function text(node) { return typeof node === "string" || typeof node === "number" ? String(node) : node.children.map(text).join(""); }
 function button(view, label) { return view.root.findAllByType("button").find((node) => text(node) === label); }
 
-async function setup(fetcher) {
+async function setup(fetcher, extraProps = {}) {
   const originals = { fetch: globalThis.fetch, sessionStorage: globalThis.sessionStorage, localStorage: globalThis.localStorage };
   globalThis.fetch = fetcher;
   globalThis.sessionStorage = storage();
@@ -38,7 +38,7 @@ async function setup(fetcher) {
   const placed = [];
   let view;
   await act(async () => { view = Renderer.create(React.createElement(Bag, {
-    dialog: React.createRef(), items: [product], count: 2, onQuantity: () => {}, onPlaced: (value) => placed.push(value),
+    dialog: React.createRef(), items: [product], count: 2, onQuantity: () => {}, onPlaced: (value) => placed.push(value), ...extraProps,
   }), { createNodeMock: () => ({ close() {} }) }); });
   return { view, placed, cleanup: () => { act(() => view.unmount()); Object.assign(globalThis, originals); } };
 }
@@ -94,5 +94,29 @@ test("a changed price asks the shopper to review before creating another attempt
     assert.match(text(state.view.root), /Prices have changed/);
     assert.ok(button(state.view, "Check prices and availability"));
     assert.equal(globalThis.sessionStorage.getItem("shopstack-checkout"), null);
+  } finally { state.cleanup(); }
+});
+
+test("saved delivery details autofill and are remembered with consent", async () => {
+  const requests = [];
+  const state = await setup(async (url, options) => {
+    requests.push({ url, ...options });
+    let value;
+    if (url === "/users/me") value = { customer };
+    else if (url === "/orders/quote") value = quote;
+    else if (url === "/orders/checkout") value = { order };
+    else if (url.startsWith("/payments")) value = { status: "paid" };
+    else value = { items: [{ id: "event-1", message: "Your order is confirmed.", created_at: "2026-12-11T12:00:00Z" }] };
+    return { ok: true, json: async () => value };
+  }, { guestToken: "c".repeat(64), cartStatus: "saved" });
+  try {
+    await act(async () => { button(state.view, "Continue to checkout").props.onClick(); });
+    assert.equal(state.view.root.findByProps({ name: "name" }).props.value, customer.name);
+    assert.equal(state.view.root.findByProps({ type: "checkbox" }).props.checked, true);
+    await act(async () => { await state.view.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+    assert.ok(requests.some((request) => request.url === "/users/me" && request.method === "PUT"));
+    const checkout = requests.find((request) => request.url === "/orders/checkout");
+    assert.equal(JSON.parse(checkout.body).cart_token, "c".repeat(64));
+    assert.equal(state.placed.length, 1);
   } finally { state.cleanup(); }
 });

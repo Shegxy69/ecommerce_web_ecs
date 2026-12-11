@@ -1,6 +1,7 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { cartTotal, formatPrice } from "./shop.js";
 import { CheckoutError, clearPending, createAttempt, fetchQuote, fetchReceipt, readPending, readReceipt, savePending, saveReceipt, submitOrder } from "./checkout.js";
+import { fetchProfile, forgetProfile, saveProfile } from "./sessions.js";
 
 const fields = [
   { name: "name", label: "Full name", autoComplete: "name", minLength: 2, maxLength: 100 },
@@ -11,13 +12,13 @@ const fields = [
   { name: "state", label: "State", autoComplete: "address-level1", minLength: 2, maxLength: 80 },
 ];
 
-function Totals({ quote }) {
+function Totals({ quote, paid = false }) {
   return <dl className="checkout-totals"><div><dt>Subtotal</dt><dd>{formatPrice(quote.subtotal_kobo / 100)}</dd></div>
     <div><dt>Delivery</dt><dd>{quote.delivery_fee_kobo ? formatPrice(quote.delivery_fee_kobo / 100) : "Free"}</dd></div>
-    <div className="checkout-total"><dt>Due on delivery</dt><dd>{formatPrice(quote.total_kobo / 100)}</dd></div></dl>;
+    <div className="checkout-total"><dt>{paid ? "Total paid" : "Due on delivery"}</dt><dd>{formatPrice(quote.total_kobo / 100)}</dd></div></dl>;
 }
 
-export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
+export default function Bag({ dialog, items, count, guestToken, cartStatus = "local", onQuantity, onPlaced }) {
   const pending = useRef(readPending());
   const submitting = useRef(false);
   const [stage, setStage] = useState(pending.current ? "checkout" : "bag");
@@ -29,13 +30,52 @@ export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
   const [order, setOrder] = useState(null);
   const [lastReceipt, setLastReceipt] = useState(() => readReceipt());
   const [retrying, setRetrying] = useState(Boolean(pending.current));
+  const [remember, setRemember] = useState(Boolean(pending.current?.remember));
+  const [hasProfile, setHasProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState("");
+  const deliveryTouched = useRef(false);
+  const requestVersion = useRef(0);
   const busy = loading || placing;
 
+  useEffect(() => {
+    if (!guestToken) return;
+    let active = true;
+    fetchProfile(guestToken).then((profile) => {
+      if (!active || !profile) return;
+      setHasProfile(true);
+      if (!deliveryTouched.current && !pending.current) {
+        setCustomer(profile); setRemember(true); setProfileNotice("Your saved delivery details are ready.");
+      }
+    }).catch(() => { /* Delivery details can still be entered manually. */ });
+    return () => { active = false; };
+  }, [guestToken]);
+
+
+  function rememberDelivery(attempt) {
+    if (!guestToken) return;
+    if (attempt.remember) {
+      saveProfile(guestToken, attempt.payload.customer).then(() => {
+        setHasProfile(true); setProfileNotice("Delivery details saved for your next visit.");
+      }).catch(() => setProfileNotice("Your order is saved, but we couldn’t remember your delivery details."));
+    } else if (hasProfile) {
+      forgetProfile(guestToken).then(() => { setHasProfile(false); setProfileNotice("Saved delivery details removed."); })
+        .catch(() => setProfileNotice("Your order is saved. Please try removing your saved details again later."));
+    }
+  }
+
+  async function removeSavedDetails() {
+    try {
+      await forgetProfile(guestToken);
+      setHasProfile(false); setRemember(false); setProfileNotice("Saved delivery details removed.");
+    } catch { setProfileNotice("We couldn’t remove your saved details. Please try again."); }
+  }
+
   async function beginCheckout() {
+    const version = ++requestVersion.current;
     setStage("checkout"); setError(""); setQuote(null); setLoading(true);
-    try { setQuote(await fetchQuote(items)); }
-    catch (failure) { setError(failure instanceof CheckoutError ? failure.message : "Checkout is unavailable. Please try again."); }
-    finally { setLoading(false); }
+    try { const result = await fetchQuote(items); if (version === requestVersion.current) setQuote(result); }
+    catch (failure) { if (version === requestVersion.current) setError(failure instanceof CheckoutError ? failure.message : "Checkout is unavailable. Please try again."); }
+    finally { if (version === requestVersion.current) setLoading(false); }
   }
 
   async function placeOrder(event) {
@@ -46,6 +86,8 @@ export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
     if (!attempt) {
       try {
         attempt = createAttempt(quote, { ...customer, country: "Nigeria" });
+        attempt.remember = remember;
+        if (guestToken) attempt.payload.cart_token = guestToken;
         savePending(attempt);
         pending.current = attempt;
       } catch {
@@ -59,7 +101,9 @@ export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
       const confirmed = await submitOrder(attempt);
       setOrder(confirmed); setStage("receipt");
       onPlaced(confirmed);
-      try { saveReceipt(confirmed, attempt); setLastReceipt(readReceipt()); } catch { /* Keep the pending attempt recoverable. */ }
+      rememberDelivery(attempt);
+      setLastReceipt({ id: confirmed.id, token: attempt.payload.access_token });
+      try { saveReceipt(confirmed, attempt); } catch { /* Keep the pending attempt recoverable. */ }
       pending.current = null;
       setRetrying(false); setCustomer({});
     } catch (failure) {
@@ -74,20 +118,26 @@ export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
   }
 
   async function viewReceipt() {
+    const version = ++requestVersion.current;
     setError(""); setLoading(true);
-    try { setOrder(await fetchReceipt(lastReceipt)); setStage("receipt"); }
-    catch { setError("We couldn’t retrieve your last order. Please try again."); }
-    finally { setLoading(false); }
+    try { const result = await fetchReceipt(lastReceipt); if (version === requestVersion.current) { setOrder(result); setStage("receipt"); } }
+    catch { if (version === requestVersion.current) setError("We couldn’t retrieve your last order. Please try again."); }
+    finally { if (version === requestVersion.current) setLoading(false); }
   }
 
-  function backToBag() { setStage("bag"); setError(""); setQuote(null); }
+  function backToBag() { requestVersion.current += 1; setStage("bag"); setError(""); setQuote(null); setLoading(false); }
 
-  return <dialog ref={dialog} className="bag" aria-labelledby="bag-heading" onCancel={(event) => { if (placing) event.preventDefault(); }}>
+  return <dialog ref={dialog} className="bag" aria-labelledby="bag-heading" onCancel={(event) => { if (placing) event.preventDefault(); }} onClose={() => { if (!pending.current) backToBag(); }}>
     <div className="bag-heading"><h2 id="bag-heading">{stage === "receipt" ? "Order confirmed" : stage === "checkout" ? "Checkout" : <>Your bag <span>({count})</span></>}</h2>
       <button autoFocus disabled={placing} onClick={() => dialog.current.close()} aria-label="Close bag">✕</button></div>
+    <ol className="checkout-steps" aria-label="Checkout progress">{["Bag", "Delivery", "Confirmed"].map((label, index) => {
+      const current = stage === "bag" ? 0 : stage === "checkout" ? 1 : 2;
+      return <li key={label} className={index <= current ? "complete" : ""} aria-current={index === current ? "step" : undefined}><span>{index < current ? "✓" : index + 1}</span>{label}</li>;
+    })}</ol>
     {error && <p className="checkout-error" role="alert">{error}</p>}
     {stage === "bag" && <>
       <p className="bag-note">Your everyday essentials, ready when you are.</p>
+      <p className={`bag-save-status ${cartStatus === "local" ? "device-only" : ""}`} role="status">{cartStatus === "saved" ? "✓ Your bag is saved" : cartStatus === "saving" ? "Saving your bag…" : cartStatus === "updated" ? "Your saved bag was updated. Please review it." : cartStatus === "loading" ? "Loading your saved bag…" : "Your bag is saved on this device"}</p>
       {items.length === 0 ? <p className="state">Your next favourite is waiting. Explore the collection to fill your bag.</p> : <>
         <ul className="bag-items">{items.map((product) => <li key={product.id}><img src={product.image_url} alt="" width="80" height="60" />
           <div><h3>{product.name}</h3><p>{formatPrice(product.price, product.currency)}</p><div className="quantity">
@@ -105,9 +155,12 @@ export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
       {!quote && !loading && <button className="primary-button continue-button" onClick={beginCheckout}>Check prices and availability</button>}
       {quote && <form onSubmit={placeOrder}>
         <fieldset disabled={placing || retrying} className="delivery-fields"><legend>Delivery details</legend>
-          {fields.map(({ name, label, ...props }) => <label key={name}>{label}<input {...props} name={name} required value={customer[name] || ""} onChange={(event) => setCustomer((current) => ({ ...current, [name]: event.target.value }))} /></label>)}
+          {fields.map(({ name, label, ...props }) => <label key={name}>{label}<input {...props} name={name} required value={customer[name] || ""} onChange={(event) => { deliveryTouched.current = true; setCustomer((current) => ({ ...current, [name]: event.target.value })); }} /></label>)}
           <p className="bag-note">Delivery country: Nigeria</p>
         </fieldset>
+        {guestToken && <div className="remember-delivery"><label><input type="checkbox" checked={remember} disabled={placing || retrying} onChange={(event) => { deliveryTouched.current = true; setRemember(event.target.checked); }} />Remember my delivery details</label><p>Save your details for faster checkout from this browser.</p>
+          {hasProfile && <button className="text-button" type="button" disabled={placing || retrying} onClick={removeSavedDetails}>Forget saved details</button>}</div>}
+        {profileNotice && <p className="bag-note" role="status">{profileNotice}</p>}
         <h3 className="checkout-section-title">Order summary</h3>
         <ul className="checkout-lines">{quote.items.map((item) => <li key={item.product_id}><span>{item.name} × {item.quantity}</span><strong>{formatPrice(item.line_total_kobo / 100)}</strong></li>)}</ul>
         <Totals quote={quote} />
@@ -121,6 +174,7 @@ export default function Bag({ dialog, items, count, onQuantity, onPlaced }) {
       <p>Your order has been saved. Keep the reference below for your records.</p><p className="order-reference">{order.reference}</p>
       <p>{order.customer.address}<br />{order.customer.city}, {order.customer.state}, Nigeria</p>
       <Totals quote={order} /><p className="payment-method"><strong>Payment due on delivery.</strong><br />No online payment has been taken.</p>
+      {profileNotice && <p className="bag-note">{profileNotice}</p>}
       <button className="primary-button continue-button" onClick={() => { backToBag(); dialog.current.close(); }}>Continue shopping</button>
     </div>}
     {stage === "bag" && <button className="secondary-button continue-button" onClick={() => dialog.current.close()}>Continue shopping</button>}
