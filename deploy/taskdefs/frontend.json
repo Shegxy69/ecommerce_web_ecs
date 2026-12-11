@@ -2,7 +2,7 @@
   "containerDefinitions": [
     {
       "name": "frontend",
-      "image": "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/frontend:6e709c8dbbf7",
+      "image": "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/frontend:d810b094de0f",
       "cpu": 0,
       "portMappings": [
         {

@@ -2,7 +2,7 @@
   "containerDefinitions": [
     {
       "name": "notification-service",
-      "image": "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/notification-service:6e709c8dbbf7",
+      "image": "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/notification-service:d810b094de0f",
       "cpu": 0,
       "portMappings": [
         {
