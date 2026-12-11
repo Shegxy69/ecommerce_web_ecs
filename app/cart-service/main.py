@@ -28,7 +28,7 @@ def list_items():
     return {
         "service": "cart-service",
         "items": [
-            {"id": 1, "name": "demo-item", "status": "active"}
+            {"id": 1, "name": "deployed-by-pipeline", "status": "active"}
         ]
     }
 
