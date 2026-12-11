@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { cartTotal, formatPrice } from "./shop.js";
 import { CheckoutError, clearPending, createAttempt, fetchQuote, fetchReceipt, readPending, readReceipt, savePending, saveReceipt, submitOrder } from "./checkout.js";
-import { fetchProfile, forgetProfile, saveProfile } from "./sessions.js";
+import { fetchProfile, fetchUpdates, forgetProfile, saveProfile } from "./sessions.js";
 
 const fields = [
   { name: "name", label: "Full name", autoComplete: "name", minLength: 2, maxLength: 100 },
@@ -33,6 +33,8 @@ export default function Bag({ dialog, items, count, guestToken, cartStatus = "lo
   const [remember, setRemember] = useState(Boolean(pending.current?.remember));
   const [hasProfile, setHasProfile] = useState(false);
   const [profileNotice, setProfileNotice] = useState("");
+  const [updates, setUpdates] = useState(null);
+  const [updatesAttempt, setUpdatesAttempt] = useState(0);
   const deliveryTouched = useRef(false);
   const requestVersion = useRef(0);
   const busy = loading || placing;
@@ -50,6 +52,13 @@ export default function Bag({ dialog, items, count, guestToken, cartStatus = "lo
     return () => { active = false; };
   }, [guestToken]);
 
+  useEffect(() => {
+    if (stage !== "receipt" || !order || !lastReceipt) return;
+    let active = true;
+    setUpdates(null);
+    fetchUpdates(lastReceipt).then((value) => { if (active) setUpdates(value); });
+    return () => { active = false; };
+  }, [stage, order, lastReceipt, updatesAttempt]);
 
   function rememberDelivery(attempt) {
     if (!guestToken) return;
@@ -126,6 +135,7 @@ export default function Bag({ dialog, items, count, guestToken, cartStatus = "lo
   }
 
   function backToBag() { requestVersion.current += 1; setStage("bag"); setError(""); setQuote(null); setLoading(false); }
+  const paymentPaid = updates?.payment?.status === "paid" || order?.payment_status === "paid";
 
   return <dialog ref={dialog} className="bag" aria-labelledby="bag-heading" onCancel={(event) => { if (placing) event.preventDefault(); }} onClose={() => { if (!pending.current) backToBag(); }}>
     <div className="bag-heading"><h2 id="bag-heading">{stage === "receipt" ? "Order confirmed" : stage === "checkout" ? "Checkout" : <>Your bag <span>({count})</span></>}</h2>
@@ -173,8 +183,13 @@ export default function Bag({ dialog, items, count, guestToken, cartStatus = "lo
       <div className="confirmation-check" aria-hidden="true">✓</div><h3>Thank you, {order.customer.name}.</h3>
       <p>Your order has been saved. Keep the reference below for your records.</p><p className="order-reference">{order.reference}</p>
       <p>{order.customer.address}<br />{order.customer.city}, {order.customer.state}, Nigeria</p>
-      <Totals quote={order} /><p className="payment-method"><strong>Payment due on delivery.</strong><br />No online payment has been taken.</p>
+      <Totals quote={order} paid={paymentPaid} /><p className={`payment-method ${paymentPaid ? "payment-paid" : ""}`}><strong>{paymentPaid ? "Payment received on delivery." : "Payment due on delivery."}</strong><br />No online payment has been taken.</p>
       {profileNotice && <p className="bag-note">{profileNotice}</p>}
+      <div className="order-timeline"><div className="timeline-heading"><h3>Order updates</h3><button className="text-button" onClick={() => setUpdatesAttempt((value) => value + 1)}>Refresh</button></div>
+        {!updates && <p className="bag-note">Checking your latest order updates…</p>}
+        {updates?.unavailable && <p className="bag-note">Some updates are temporarily unavailable. Your order is still saved.</p>}
+        {updates?.events.length > 0 && <ol>{updates.events.map((event) => <li key={event.id}><span aria-hidden="true">✓</span><div><strong>{event.message}</strong><time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString("en-NG")}</time></div></li>)}</ol>}
+      </div>
       <button className="primary-button continue-button" onClick={() => { backToBag(); dialog.current.close(); }}>Continue shopping</button>
     </div>}
     {stage === "bag" && <button className="secondary-button continue-button" onClick={() => dialog.current.close()}>Continue shopping</button>}

@@ -97,7 +97,7 @@ test("a changed price asks the shopper to review before creating another attempt
   } finally { state.cleanup(); }
 });
 
-test("saved delivery details autofill and are remembered with consent", async () => {
+test("saved delivery details autofill and order updates reflect collected cash", async () => {
   const requests = [];
   const state = await setup(async (url, options) => {
     requests.push({ url, ...options });
@@ -115,6 +115,8 @@ test("saved delivery details autofill and are remembered with consent", async ()
     assert.equal(state.view.root.findByProps({ type: "checkbox" }).props.checked, true);
     await act(async () => { await state.view.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
     assert.ok(requests.some((request) => request.url === "/users/me" && request.method === "PUT"));
+    assert.match(text(state.view.root), /Payment received on delivery/);
+    assert.match(text(state.view.root), /Your order is confirmed/);
     const checkout = requests.find((request) => request.url === "/orders/checkout");
     assert.equal(JSON.parse(checkout.body).cart_token, "c".repeat(64));
     assert.equal(state.placed.length, 1);
